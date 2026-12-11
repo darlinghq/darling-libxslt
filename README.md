@@ -2,7 +2,7 @@
 
 ## Upstream URL
 
-https://github.com/apple-oss-distributions/libxslt/tree/libxslt-17.6
+https://github.com/apple-oss-distributions/libxslt/tree/libxslt-21.13
 
 ## Updating Source
 
