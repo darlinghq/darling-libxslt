@@ -48,7 +48,12 @@ struct _xsltAttrVT {
     /*
      * the content is an alternate of string and xmlXPathCompExprPtr
      */
-    void *segments[MAX_AVT_SEG];
+#if __STDC_VERSION__ >= 199901L
+    /* Using a C99 flexible array member avoids false positives under UBSan */
+    void *segments[];
+#else
+    void *segments[1];
+#endif
 };
 
 /**
@@ -62,15 +67,16 @@ struct _xsltAttrVT {
 static xsltAttrVTPtr
 xsltNewAttrVT(xsltStylesheetPtr style) {
     xsltAttrVTPtr cur;
+    size_t size = sizeof(xsltAttrVT) + MAX_AVT_SEG * sizeof(void*);
 
-    cur = (xsltAttrVTPtr) xmlMalloc(sizeof(xsltAttrVT));
+    cur = (xsltAttrVTPtr) xmlMalloc(size);
     if (cur == NULL) {
 	xsltTransformError(NULL, style, NULL,
 		"xsltNewAttrVTPtr : malloc failed\n");
 	if (style != NULL) style->errors++;
 	return(NULL);
     }
-    memset(cur, 0, sizeof(xsltAttrVT));
+    memset(cur, 0, size);
 
     cur->nb_seg = 0;
     cur->max_seg = MAX_AVT_SEG;
@@ -146,11 +152,11 @@ xsltFreeAVTList(void *avt) {
 static xsltAttrVTPtr
 xsltSetAttrVTsegment(xsltAttrVTPtr avt, void *val) {
     if (avt->nb_seg >= avt->max_seg) {
-	avt = (xsltAttrVTPtr) xmlRealloc(avt, sizeof(xsltAttrVT) +
-			avt->max_seg * sizeof(void *));
-	if (avt == NULL) {
+        size_t size = sizeof(xsltAttrVT) +
+                      (avt->max_seg + MAX_AVT_SEG) * sizeof(void *);
+	avt = (xsltAttrVTPtr) xmlRealloc(avt, size);
+	if (avt == NULL)
 	    return NULL;
-	}
 	memset(&avt->segments[avt->nb_seg], 0, MAX_AVT_SEG*sizeof(void *));
 	avt->max_seg += MAX_AVT_SEG;
     }
@@ -164,16 +170,18 @@ xsltSetAttrVTsegment(xsltAttrVTPtr avt, void *val) {
  * @attr: the attribute coming from the stylesheet.
  *
  * Precompile an attribute in a stylesheet, basically it checks if it is
- * an attrubute value template, and if yes establish some structures needed
+ * an attribute value template, and if yes, establish some structures needed
  * to process it at transformation time.
  */
 void
 xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
     const xmlChar *str;
+    long str_len;
     const xmlChar *cur;
     xmlChar *ret = NULL;
     xmlChar *expr = NULL;
-    xsltAttrVTPtr avt;
+    xmlXPathCompExprPtr comp = NULL;
+    xsltAttrVTPtr avt, tmp;
     int i = 0, lastavt = 0;
 
     if ((style == NULL) || (attr == NULL) || (attr->children == NULL))
@@ -221,24 +229,28 @@ xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
 	if (*cur == '{') {
 	    if (*(cur+1) == '{') {	/* escaped '{' */
 	        cur++;
-		ret = xmlStrncat(ret, str, cur - str);
+		str_len = cur - str;
+		ret = xmlStrncat(ret, str, CLAMP_TO_INT_MAX(str_len));
 		cur++;
 		str = cur;
 		continue;
 	    }
 	    if (*(cur+1) == '}') {	/* skip empty AVT */
-		ret = xmlStrncat(ret, str, cur - str);
+		str_len = cur - str;
+		ret = xmlStrncat(ret, str, CLAMP_TO_INT_MAX(str_len));
 	        cur += 2;
 		str = cur;
 		continue;
 	    }
 	    if ((ret != NULL) || (cur - str > 0)) {
-		ret = xmlStrncat(ret, str, cur - str);
+		str_len = cur - str;
+		ret = xmlStrncat(ret, str, CLAMP_TO_INT_MAX(str_len));
 		str = cur;
 		if (avt->nb_seg == 0)
 		    avt->strstart = 1;
-		if ((avt = xsltSetAttrVTsegment(avt, (void *) ret)) == NULL)
+		if ((tmp = xsltSetAttrVTsegment(avt, (void *) ret)) == NULL)
 		    goto error;
+                avt = tmp;
 		ret = NULL;
 		lastavt = 0;
 	    }
@@ -263,7 +275,8 @@ xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
 		goto error;
 	    }
 	    str++;
-	    expr = xmlStrndup(str, cur - str);
+	    str_len = cur - str;
+	    expr = xmlStrndup(str, CLAMP_TO_INT_MAX(str_len));
 	    if (expr == NULL) {
 		/*
 		* TODO: What needs to be done here?
@@ -271,8 +284,6 @@ xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
 	        XSLT_TODO
 		goto error;
 	    } else {
-		xmlXPathCompExprPtr comp;
-
 		comp = xsltXPathCompile(style, expr);
 		if (comp == NULL) {
 		    xsltTransformError(NULL, style, attr->parent,
@@ -284,21 +295,31 @@ xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
 		if (avt->nb_seg == 0)
 		    avt->strstart = 0;
 		if (lastavt == 1) {
-		    if ((avt = xsltSetAttrVTsegment(avt, NULL)) == NULL)
+		    if ((tmp = xsltSetAttrVTsegment(avt, NULL)) == NULL) {
+                        xsltTransformError(NULL, style, attr->parent,
+                                           "out of memory\n");
 		        goto error;
+                    }
+                    avt = tmp;
 		}
-		if ((avt = xsltSetAttrVTsegment(avt, (void *) comp)) == NULL)
+		if ((tmp = xsltSetAttrVTsegment(avt, (void *) comp)) == NULL) {
+                    xsltTransformError(NULL, style, attr->parent,
+                                       "out of memory\n");
 		    goto error;
+                }
+                avt = tmp;
 		lastavt = 1;
 		xmlFree(expr);
 		expr = NULL;
+                comp = NULL;
 	    }
 	    cur++;
 	    str = cur;
 	} else if (*cur == '}') {
 	    cur++;
 	    if (*cur == '}') {	/* escaped '}' */
-		ret = xmlStrncat(ret, str, cur - str);
+		str_len = cur - str;
+		ret = xmlStrncat(ret, str, CLAMP_TO_INT_MAX(str_len));
 		cur++;
 		str = cur;
 		continue;
@@ -312,12 +333,14 @@ xsltCompileAttr(xsltStylesheetPtr style, xmlAttrPtr attr) {
 	    cur++;
     }
     if ((ret != NULL) || (cur - str > 0)) {
-	ret = xmlStrncat(ret, str, cur - str);
+	str_len = cur - str;
+	ret = xmlStrncat(ret, str, CLAMP_TO_INT_MAX(str_len));
 	str = cur;
 	if (avt->nb_seg == 0)
 	    avt->strstart = 1;
-	if ((avt = xsltSetAttrVTsegment(avt, (void *) ret)) == NULL)
+	if ((tmp = xsltSetAttrVTsegment(avt, (void *) ret)) == NULL)
 	    goto error;
+        avt = tmp;
 	ret = NULL;
     }
 
@@ -341,6 +364,8 @@ error:
 	xmlFree(ret);
     if (expr != NULL)
 	xmlFree(expr);
+    if (comp != NULL)
+        xmlXPathFreeCompExpr(comp);
 }
 
 
