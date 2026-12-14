@@ -11,11 +11,26 @@ add_definitions(
 	-D_REENTRANT
 )
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -D__DARWIN_UNIX03 -fPIC -w")
+# libxslt-21.13 is a macOS 14 tree: it moved the source-node flag accessors
+# (xsltGetSourceNodeFlags and the XSLT_SOURCE_NODE_* flags) out of xsltutils.h
+# into xsltutilsInternal.h, behind the macOS 14 API guard that its pregenerated
+# xsltconfig.h switches on __MAC_OS_X_VERSION_MIN_REQUIRED, while transform.c
+# and functions.c still use them unconditionally.  Apple builds libxslt with a
+# deployment target of 14 or later, so the guard is on for them; Darling
+# simulates 11.0, so the library is built for 14.0 here to match the sources.
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -nostdinc -D__DARWIN_UNIX03 -fPIC -w -mmacosx-version-min=14.0")
 
 include_directories(
 	${CMAKE_CURRENT_SOURCE_DIR}/libxslt
+	# libxslt-21.13 includes the headers of the XSLT engine itself with quotes
+	# ("extensions.h"), where it used to use <libxslt/extensions.h>, so the
+	# directory they live in has to be on the include path.
+	${CMAKE_CURRENT_SOURCE_DIR}/libxslt/libxslt
 	"${CMAKE_CURRENT_SOURCE_DIR}/Pregenerated Files/include"
+	# libxslt-21.13 includes the pregenerated configurations with quotes
+	# ("xsltconfig.h"), not as <libxslt/xsltconfig.h> as it used to, so the
+	# directory the files live in has to be on the include path.
+	"${CMAKE_CURRENT_SOURCE_DIR}/Pregenerated Files/include/libxslt"
 	"${CMAKE_CURRENT_SOURCE_DIR}/Pregenerated Files/include/libexslt"
 )
 
